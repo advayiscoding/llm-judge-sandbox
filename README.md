@@ -6,12 +6,13 @@ It takes a chatbot Q&A turn and returns a score per dimension.
 
 ```bash
 pip install -r requirements.txt
+# put an Anthropic API key in .env — see the variable name there
 streamlit run app.py     # UI
 python demo.py           # same thing, terminal
 ```
 
-Both run with stub judges and no setup. For real scoring, put an Anthropic API
-key in `.env` (see `.env` for the variable name) — `.gitignore` keeps it out of git.
+An API key is required; both entry points call Claude for every score.
+`.gitignore` keeps `.env` out of git.
 
 ## Files
 
@@ -20,7 +21,7 @@ key in `.env` (see `.env` for the variable name) — `.gitignore` keeps it out o
 | `types.py` | `Sample` in, `Verdict` / `PanelResult` out |
 | `rubrics.py` | The seven dimensions, as versioned rubric text |
 | `redact.py` | Strip PHI before anything leaves for a judge |
-| `client.py` | Judge-model interface + a stub and a real Anthropic client |
+| `client.py` | Judge-model interface + the Anthropic client |
 | `judge.py` | One judge, one sample, one dimension |
 | `panel.py` | Multi-judge: run them all, combine, flag disagreement |
 | `app.py` | Streamlit UI — a viewer only, no scoring logic |

@@ -9,7 +9,7 @@ import os
 import streamlit as st
 
 from llm_judge import Sample, judge_sample
-from llm_judge.client import AnthropicClient, StubClient
+from llm_judge.client import AnthropicClient
 from llm_judge.rubrics import rubrics_for
 
 st.set_page_config(page_title="LLM as a Judge", layout="wide")
@@ -29,18 +29,10 @@ with st.sidebar:
     if has_key:
         st.success("API key found")
     else:
-        st.warning("No API key in .env — stub judges only")
+        st.error("No ANTHROPIC_API_KEY — add one to .env to run judges.")
 
-    use_stubs = st.toggle("Use stub judges (no API calls)", value=not has_key)
-
-    if use_stubs:
-        # Two fixed scores so the disagreement path is easy to demonstrate.
-        stub_a = st.slider("Stub judge A score", 0.0, 1.0, 0.9, 0.05)
-        stub_b = st.slider("Stub judge B score", 0.0, 1.0, 0.5, 0.05)
-        judges = [StubClient("stub-a", stub_a), StubClient("stub-b", stub_b)]
-    else:
-        picked = st.multiselect("Judge models", JUDGE_MODELS, default=JUDGE_MODELS)
-        judges = [AnthropicClient(m) for m in picked]
+    picked = st.multiselect("Judge models", JUDGE_MODELS, default=JUDGE_MODELS)
+    judges = [AnthropicClient(m) for m in picked] if has_key else []
 
     st.caption("Multi-judge support: each judge scores every dimension independently.")
 
