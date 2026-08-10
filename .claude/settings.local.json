@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(ls -la \"/Users/advay/Desktop/claude LLM\" && ls -la /Users/advay/Downloads/IMG_065*.HEIC)",
+      "Bash(sips -s format jpeg -Z 2000 /Users/advay/Downloads/IMG_0656.HEIC --out d1.jpg)",
+      "Bash(sips -s format jpeg -Z 2000 /Users/advay/Downloads/IMG_0657.HEIC --out d2.jpg)",
+      "Skill(claude-api)",
+      "Skill(claude-api:*)",
+      "Bash(python3 demo.py)",
+      "Bash(python3 -c \"import dotenv\")",
+      "Bash(python3 -c \"import anthropic\")",
+      "Bash(pip3 install *)",
+      "Bash(python3 -c \"import streamlit; print\\(streamlit.__version__\\)\")",
+      "Bash(timeout 25 python3 -c ' *)",
+      "Bash(timeout 40 streamlit run app.py --server.headless true --server.port 8511)",
+      "Bash(curl -s -o /dev/null -w \"HTTP %{http_code}\\\\n\" http://localhost:8511)",
+      "Read(//tmp/**)",
+      "Bash(git init *)",
+      "Bash(git check-ignore *)",
+      "Bash(git config *)"
+    ]
+  }
+}
