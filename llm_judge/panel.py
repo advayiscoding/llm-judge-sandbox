@@ -1,5 +1,7 @@
 """Multi-judge support: run several judges and combine their verdicts."""
 
+from collections.abc import Sequence
+
 from . import judge
 from .client import JudgeClient
 from .rubrics import rubrics_for
@@ -9,7 +11,7 @@ from .types import PanelResult, Sample
 DISAGREEMENT_LIMIT = 0.3
 
 
-def judge_sample(sample: Sample, clients: list[JudgeClient]) -> list[PanelResult]:
+def judge_sample(sample: Sample, clients: Sequence[JudgeClient]) -> list[PanelResult]:
     """Score one sample on every applicable dimension, once per judge."""
     results = []
     for rubric in rubrics_for(has_context=bool(sample.context)):

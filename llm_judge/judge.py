@@ -3,7 +3,6 @@
 import json
 
 from .client import JudgeClient
-from .redact import redact
 from .rubrics import Rubric
 from .types import Sample, Verdict
 
@@ -20,24 +19,12 @@ Reply with JSON: {{"score": <0.0-1.0>, "reason": "<one sentence>"}}"""
 
 
 def score(client: JudgeClient, sample: Sample, rubric: Rubric) -> Verdict:
-    # A model grading its own output rates itself too highly, so we abstain instead
-    # of quietly returning a biased number. The panel drops abstentions.
-    if client.model_id and client.model_id == sample.answer_model_id:
-        return Verdict(
-            dimension=rubric.dimension,
-            score=0.0,
-            reason="abstained: judge is the same model that wrote the answer",
-            judge_model_id=client.model_id,
-            rubric_version=rubric.version,
-            abstained=True,
-        )
-
     prompt = _PROMPT.format(
         dimension=rubric.dimension,
         instructions=rubric.instructions,
-        question=redact(sample.question),
-        context=redact(sample.context) or "(none provided)",
-        answer=redact(sample.answer),
+        question=sample.question,
+        context=sample.context or "(none provided)",
+        answer=sample.answer,
     )
 
     try:

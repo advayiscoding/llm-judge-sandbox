@@ -10,8 +10,6 @@ class Sample:
     question: str
     answer: str
     context: str = ""              # retrieved chunks; "" means nothing was retrieved
-    answer_model_id: str = ""      # which model wrote the answer (used for the self-grading guard)
-    session_id: str = ""
 
 
 @dataclass

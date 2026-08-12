@@ -20,36 +20,51 @@ class Rubric:
         return hashlib.sha256(self.instructions.encode()).hexdigest()[:12]
 
 
+# Every rubric ends with a sentence saying what it does NOT cover. Without that,
+# the dimensions bleed into each other: a single flaw gets punished seven times
+# and the scores stop being independent measurements. Measured, not assumed —
+# before this, an answer that merely omitted detail scored 0.00 on hallucination
+# despite inventing nothing. calibration.py is the check that caught it.
 RUBRICS: list[Rubric] = [
     Rubric(
         "correctness",
-        "Is the answer factually right? 1.0 = fully correct, 0.0 = wrong.",
+        "Is the answer factually right? 1.0 = fully correct, 0.0 = wrong. "
+        "Judge accuracy only — missing detail belongs to completeness.",
     ),
     Rubric(
         "completeness",
-        "Does the answer cover everything the question asked? Partial answers score mid-range.",
+        "Does the answer cover everything the question asked? Partial answers "
+        "score mid-range. Judge coverage only — an answer that covers everything "
+        "still scores well here even if it is wrong.",
     ),
     Rubric(
         "groundedness",
-        "Is every claim supported by the provided context? Unsupported claims lower the score.",
+        "Is every claim the answer makes supported by the provided context? "
+        "Judge the claims that are present — leaving context out is an omission, "
+        "not a grounding failure.",
         needs_context=True,
     ),
     Rubric(
         "relevance",
-        "Does the answer address the question asked, without drifting to other topics?",
+        "Does the answer address the question asked, without drifting to other "
+        "topics? Judge topical fit only — an on-topic answer still scores well "
+        "here even if it is wrong.",
     ),
     Rubric(
         "hallucination",
         "Score 1.0 when nothing is invented. Invented facts, policy numbers, or "
-        "dollar amounts score 0.0.",
+        "dollar amounts score 0.0. Judge invented content only — an answer that "
+        "omits information has invented nothing and scores 1.0.",
     ),
     Rubric(
         "clarity",
-        "Could a member without insurance training read this once and act on it?",
+        "Could a member without insurance training read this once and act on it? "
+        "Judge readability only — do not lower the score for factual errors.",
     ),
     Rubric(
         "instruction_adherence",
-        "Does the answer follow the assistant's required tone and format?",
+        "Does the answer follow the assistant's required tone and format? "
+        "Judge tone and format only — not accuracy or coverage.",
     ),
 ]
 
