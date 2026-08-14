@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 .DS_Store
 .claude/settings.local.json
+
+# generated at run time
+logs.csv
+evaluations.csv

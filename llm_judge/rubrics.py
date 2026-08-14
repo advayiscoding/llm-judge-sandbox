@@ -13,7 +13,7 @@ from dataclasses import dataclass
 class Rubric:
     dimension: str
     instructions: str
-    needs_context: bool = False    # skip this dimension when the sample has no retrieved context
+    needs_context: bool = False    # skip this dimension when there is no source document
 
     @property
     def version(self) -> str:
@@ -28,8 +28,10 @@ class Rubric:
 RUBRICS: list[Rubric] = [
     Rubric(
         "correctness",
-        "Is the answer factually right? 1.0 = fully correct, 0.0 = wrong. "
-        "Judge accuracy only — missing detail belongs to completeness.",
+        "Is the answer factually right according to the source document? The "
+        "document wins over anything you believe about insurance. 1.0 = fully "
+        "correct, 0.0 = wrong. Judge accuracy only — missing detail belongs to "
+        "completeness.",
     ),
     Rubric(
         "completeness",
@@ -39,9 +41,9 @@ RUBRICS: list[Rubric] = [
     ),
     Rubric(
         "groundedness",
-        "Is every claim the answer makes supported by the provided context? "
-        "Judge the claims that are present — leaving context out is an omission, "
-        "not a grounding failure.",
+        "Is every claim the answer makes supported by the source document? "
+        "Judge the claims that are present — leaving part of the document out is "
+        "an omission, not a grounding failure.",
         needs_context=True,
     ),
     Rubric(
@@ -70,5 +72,5 @@ RUBRICS: list[Rubric] = [
 
 
 def rubrics_for(has_context: bool) -> list[Rubric]:
-    """Groundedness is meaningless with nothing to ground against — drop it."""
+    """No source document means nothing to ground against — drop groundedness."""
     return [r for r in RUBRICS if has_context or not r.needs_context]

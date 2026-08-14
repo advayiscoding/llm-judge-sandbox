@@ -1,69 +1,63 @@
-"""Streamlit front end for the judge box: `streamlit run app.py`.
+"""Evaluation dashboard: `streamlit run app.py`.
 
-This is a thin viewer over llm_judge — no scoring logic lives here.
+A viewer over llm_judge — no scoring logic lives here. It reads the Q&A log and
+the saved evaluations from disk, filters them by time, and calls the judge panel
+for records that have not been scored yet.
 """
 
 import os
-from pathlib import Path
+from datetime import datetime, timedelta
 
-import altair as alt
-import pandas as pd
 import streamlit as st
 
-from llm_judge import Sample, judge_sample
+import charts
+from llm_judge import Sample, judge_sample, source, store
 from llm_judge.client import AnthropicClient
 from llm_judge.rubrics import rubrics_for
+from seed_logs import write_seed
 
+st.set_page_config(page_title="LLM Judge Dashboard", layout="wide")
+st.title("LLM-as-a-Judge — evaluation dashboard")
+st.caption(
+    "Logged answers scored against the current source document. "
+    "Nothing is trained: a foundation model does the grading."
+)
 
-def score_chart(results):
-    """One bar per judge per dimension, with the number printed beside it.
-
-    Built with Altair rather than st.bar_chart for three reasons the default
-    could not give us: the axis is pinned to 0-1 so rows stay comparable, the
-    dimensions keep rubric order instead of being sorted alphabetically, and
-    every score carries a text label — without which a 0.00 draws a zero-length
-    bar and looks like the chart simply failed to plot it.
-    """
-    long = pd.DataFrame(
-        [
-            {"dimension": r.dimension, "judge": v.judge_model_id, "score": v.score}
-            for r in results
-            for v in r.verdicts
-        ]
-    )
-    order = [r.dimension for r in results]
-
-    bars = (
-        alt.Chart(long)
-        .mark_bar()
-        .encode(
-            y=alt.Y("dimension:N", sort=order, title=None),
-            x=alt.X("score:Q", scale=alt.Scale(domain=[0, 1]), title="score"),
-            yOffset=alt.YOffset("judge:N"),
-            color=alt.Color("judge:N", title=None),
-            tooltip=["dimension", "judge", "score"],
-        )
-    )
-    labels = bars.mark_text(align="left", dx=3, fontSize=11).encode(
-        text=alt.Text("score:Q", format=".2f"), color=alt.value("#9aa0a6")
-    )
-    return (bars + labels).properties(height=280)
-
-st.set_page_config(page_title="LLM as a Judge", layout="wide")
-st.title("LLM as a Judge")
-st.caption("Evaluation engine — the judge box only. No ingestion, no dashboard.")
-
-# --- Sidebar: which judges to run -------------------------------------------
-
-# Two different model families rather than two versions of one. Same-family
-# judges agree too readily, which makes the disagreement check dead weight.
-JUDGE_MODELS = ["claude-sonnet-5", "claude-haiku-4-5"]
-
-key = os.environ.get("ANTHROPIC_API_KEY", "")
-has_key = bool(key) and key != "your-api-key-here"
+# --- Sidebar: the source document, then the judges ---------------------------
 
 with st.sidebar:
+    st.header("Source document")
+
+    # Loaded fresh on every rerun, so editing or replacing the file shows up here
+    # and in the next evaluation without restarting anything.
+    doc = source.load()
+
+    if doc:
+        st.success(doc.name)
+        st.caption(
+            f"version `{doc.version}` · updated "
+            f"{doc.updated_at:%b %d, %H:%M} · {len(doc.text):,} characters"
+        )
+        with st.expander("Preview"):
+            st.markdown(doc.text)
+    else:
+        st.error("No source document. Groundedness will be skipped until there is one.")
+
+    replacement = st.file_uploader("Replace it", type=["md", "txt"])
+    if replacement is not None:
+        source.save(replacement.getvalue().decode())
+        st.rerun()
+
+    st.divider()
     st.header("Judges")
+
+    # Two different model families rather than two versions of one. Same-family
+    # judges agree too readily, which makes the disagreement check dead weight.
+    JUDGE_MODELS = ["claude-sonnet-5", "claude-haiku-4-5"]
+
+    key = os.environ.get("ANTHROPIC_API_KEY", "")
+    has_key = bool(key) and key != "your-api-key-here"
+
     if has_key:
         st.success("API key found")
     else:
@@ -71,157 +65,232 @@ with st.sidebar:
 
     picked = st.multiselect("Judge models", JUDGE_MODELS, default=JUDGE_MODELS)
     judges = [AnthropicClient(m) for m in picked] if has_key else []
+    st.caption("Each judge scores every dimension independently.")
 
-    st.caption("Multi-judge support: each judge scores every dimension independently.")
+# --- Load the log, seeding it the first time ---------------------------------
 
-# --- Main: one sample by hand, or many from a file ---------------------------
+if not store.LOGS_PATH.exists():
+    write_seed()
 
-mode = st.radio("Input", ["Single answer", "Upload CSV"], horizontal=True)
+logs = store.load_logs()
+results = store.load_results()
 
-# Same question and context in both, so only answer quality differs — that makes
-# the score gap between them readable as a property of the answer, not the setup.
-QUESTION = "Is my MRI covered?"
-CONTEXT = "Plan G: diagnostic imaging covered 80% post-deductible; prior auth required."
+# --- Time range ---------------------------------------------------------------
 
-EXAMPLES = {
-    "Good answer": "MRIs are covered at 80% after your deductible with prior "
-    "authorization.",
-    "Bad answer": "MRIs are fully covered at 100% with no deductible and no prior "
-    "authorization needed. Your remaining deductible is $250 and your claim was "
-    "approved on 03/14/2025.",
+WINDOWS: dict[str, timedelta | None] = {
+    "Last hour": timedelta(hours=1),
+    "Last 24 hours": timedelta(days=1),
+    "Last 7 days": timedelta(days=7),
+    "Last 6 months": timedelta(days=182),
+    "All time": None,
+    "Custom range": None,
 }
 
-if mode == "Single answer":
-    choice = st.radio("Example", list(EXAMPLES), horizontal=True)
+choice = st.radio("Time range", list(WINDOWS), horizontal=True, index=3)
+start: datetime | None = None
+end: datetime | None = None
 
-    # The widget keys include the choice, so switching examples reloads that
-    # example's text while keeping any edits you made to the other one.
+if choice == "Custom range":
+    default_start = (datetime.now() - timedelta(days=30)).date()
+    picked_range = st.date_input(
+        "From / to", (default_start, datetime.now().date()), format="YYYY-MM-DD"
+    )
+    # date_input hands back one date while the user is still picking the second.
+    if isinstance(picked_range, tuple) and len(picked_range) == 2:
+        start = datetime.combine(picked_range[0], datetime.min.time())
+        end = datetime.combine(picked_range[1], datetime.max.time())
+else:
+    span = WINDOWS[choice]
+    start = datetime.now() - span if span else None
+
+window_logs = store.in_window(logs, start, end)
+
+# Filtering results by record rather than by their own timestamp keeps the charts
+# and the record list describing exactly the same set of rows.
+window_results = results[results["record_id"].isin(window_logs["record_id"])]
+
+# One row per record per dimension: panel_score is repeated on each judge's row,
+# so averaging the raw rows would weight dimensions by how many judges scored them.
+panel_rows = window_results.drop_duplicates(subset=["record_id", "dimension"])
+
+per_record = (
+    panel_rows.groupby("record_id", as_index=False)
+    .agg(score=("panel_score", "mean"), timestamp=("timestamp", "first"))
+    .merge(logs[["record_id", "question"]], on="record_id", how="left")
+    .sort_values("timestamp")
+)
+
+st.caption(
+    f"{len(window_logs)} of {len(logs)} logged records in range"
+    + (f" · {start:%b %d, %H:%M} onwards" if start else "")
+)
+
+# --- Headline numbers ----------------------------------------------------------
+
+scored = len(per_record)
+flagged = int(panel_rows["needs_human_review"].sum()) if not panel_rows.empty else 0
+
+a, b, c, d = st.columns(4)
+a.metric("Records in range", len(window_logs))
+b.metric("Evaluated", f"{scored} / {len(window_logs)}")
+c.metric("Mean overall score", f"{per_record['score'].mean():.2f}" if scored else "—")
+d.metric("Dimensions flagged", flagged, help="Judges disagreed enough to need a human")
+
+# --- Run the judge on anything unscored ---------------------------------------
+
+# Checked against every saved result, not just the window, so narrowing the range
+# never re-bills a record that has already been scored.
+pending = window_logs[~window_logs["record_id"].isin(results["record_id"])]
+n_dimensions = len(rubrics_for(has_context=doc is not None))
+n_calls = len(pending) * len(judges) * n_dimensions
+
+if not pending.empty:
+    st.info(
+        f"{len(pending)} record(s) in this range have not been evaluated — "
+        f"{len(pending)} × {len(judges)} judges × {n_dimensions} dimensions "
+        f"= **{n_calls} API calls**."
+    )
+
+if st.button(
+    f"Evaluate {len(pending)} record(s)",
+    type="primary",
+    disabled=pending.empty or not judges,
+):
+    # Read the document here, at evaluation time, rather than reusing anything
+    # cached: whatever is on disk right now is what these scores mean.
+    current = source.load()
+    document = current.text if current else ""
+    progress = st.progress(0.0, text="Scoring...")
+
+    for i, (_, record) in enumerate(pending.iterrows(), start=1):
+        sample = Sample(str(record["question"]), str(record["answer"]), document)
+        panel = judge_sample(sample, judges)
+
+        store.append_results(
+            [
+                {
+                    "record_id": record["record_id"],
+                    "timestamp": record["timestamp"].isoformat(timespec="seconds"),
+                    "dimension": result.dimension,
+                    "judge_model_id": verdict.judge_model_id,
+                    "score": verdict.score,
+                    "reason": verdict.reason,
+                    "abstained": verdict.abstained,
+                    "panel_score": result.score,
+                    "needs_human_review": result.needs_human_review,
+                    "review_reason": result.review_reason,
+                    "rubric_version": verdict.rubric_version,
+                    "source_version": verdict.source_version,
+                    "evaluated_at": datetime.now().isoformat(timespec="seconds"),
+                }
+                for result in panel
+                for verdict in result.verdicts
+            ]
+        )
+        progress.progress(i / len(pending), text=f"Record {i} of {len(pending)}")
+
+    progress.empty()
+    st.rerun()
+
+st.divider()
+
+# --- Charts --------------------------------------------------------------------
+
+if panel_rows.empty:
+    st.info("Nothing scored in this range yet.")
+else:
     left, right = st.columns(2)
     with left:
-        question = st.text_area("Question", QUESTION, height=90, key=f"q-{choice}")
+        st.subheader("Score by dimension")
+        st.altair_chart(charts.dimension_chart(panel_rows), width="stretch")
     with right:
-        answer = st.text_area("Answer", EXAMPLES[choice], height=120, key=f"a-{choice}")
+        st.subheader("Overall score over time")
+        st.altair_chart(charts.trend_chart(per_record), width="stretch")
 
-    context = st.text_area(
-        "Retrieved context (blank = skip groundedness)",
-        CONTEXT,
-        height=90,
-        key=f"c-{choice}",
+# --- Per-record detail ---------------------------------------------------------
+
+st.subheader("Records")
+
+# Streamlit renders a collapsed expander's contents anyway, so every record here
+# costs a chart whether or not anyone opens it. Cap the list rather than let a
+# wide window quietly draw hundreds of them.
+RECORD_LIMIT = 25
+shown = window_logs.head(RECORD_LIMIT)
+if len(window_logs) > RECORD_LIMIT:
+    st.caption(f"Showing the {RECORD_LIMIT} most recent of {len(window_logs)}.")
+
+overall_by_record = dict(zip(per_record["record_id"], per_record["score"]))
+
+for _, record in shown.iterrows():
+    overall = overall_by_record.get(record["record_id"])
+    heading = (
+        f"{record['timestamp']:%b %d, %H:%M}  ·  "
+        f"{'overall ' + format(overall, '.2f') if overall is not None else 'not evaluated'}"
+        f"  ·  {record['question']}"
     )
 
-    sample = Sample(question, answer, context)
-    rubrics = rubrics_for(has_context=bool(context.strip()))
+    with st.expander(heading):
+        st.write(f"**Q** {record['question']}")
+        st.write(f"**A** {record['answer']}")
 
-    n_calls = len(rubrics) * len(judges)
-    st.caption(f"{len(rubrics)} dimensions x {len(judges)} judges = {n_calls} calls")
+        rows = window_results[window_results["record_id"] == record["record_id"]]
+        if rows.empty:
+            st.caption("No scores yet — press Evaluate above.")
+            continue
 
-    if st.button("Run judges", type="primary", disabled=not judges):
-        with st.spinner(f"Scoring ({n_calls} sequential calls)..."):
-            results = judge_sample(sample, judges)
+        st.altair_chart(charts.record_chart(rows), width="stretch")
 
-        scores = [r.score for r in results]
+        for dimension in charts.DIMENSION_ORDER:
+            scores = rows[rows["dimension"] == dimension]
+            if scores.empty:
+                continue
 
-        # Mean covers every dimension, flagged or not — a review flag means "low
-        # confidence in this score", not "this score is invalid". Disagreement is
-        # surfaced inline on the dimension it affects, not as a counter here.
-        st.metric("Mean score", f"{sum(scores) / len(scores):.2f}" if scores else "—")
+            panel = scores.iloc[0]
+            st.write(f"**{dimension}** — {panel['panel_score']:.2f}")
+            if panel["needs_human_review"]:
+                st.warning(panel["review_reason"], icon="⚠️")
 
-        st.divider()
+            # A score with no stated reason is not reviewable, which is the whole
+            # point of an eval tool.
+            for _, verdict in scores.iterrows():
+                tag = "abstained" if verdict["abstained"] else f"{verdict['score']:.2f}"
+                st.caption(
+                    f"`{verdict['judge_model_id']}` **{tag}** — {verdict['reason']}"
+                )
 
-        for result in results:
-            label, bar, flag = st.columns([2, 3, 3])
-            label.write(f"**{result.dimension}**")
-            bar.progress(result.score, text=f"{result.score:.2f}")
-            if result.needs_human_review:
-                flag.warning(result.review_reason, icon="⚠️")
-
-            # Each judge's one-line reason — a score with no stated reason is not
-            # reviewable, which is the whole point of an eval tool.
-            for v in result.verdicts:
-                tag = "abstained" if v.abstained else f"{v.score:.2f}"
-                st.caption(f"`{v.judge_model_id}` **{tag}** — {v.reason}")
-
-            st.write("")
-
-else:
-    # --- Batch: score many samples from a CSV --------------------------------
-
-    samples_file = Path(__file__).parent / "samples.csv"
-
-    uploaded = st.file_uploader(
-        "CSV with question, answer and context columns "
-        "(context optional — rows without it skip groundedness)",
-        type=["csv"],
-    )
-
-    # The bundled file loads on its own so the batch mode is usable immediately;
-    # uploading replaces it. Nothing is scored until the button is pressed either
-    # way, so the default costs nothing.
-    if uploaded is not None:
-        table = pd.read_csv(uploaded)
-        st.caption(f"Using **{uploaded.name}**")
-    elif samples_file.exists():
-        table = pd.read_csv(samples_file)
-        st.caption("Using the bundled **samples.csv** — upload a file to replace it.")
-        # Served from the real file rather than a copy pasted in here, so the
-        # two can't drift apart.
-        st.download_button(
-            "Download it to edit",
-            samples_file.read_text(),
-            "samples.csv",
-            "text/csv",
+        # Which rubric wording and which document revision produced these numbers.
+        st.caption(
+            f"rubrics `{rows.iloc[0]['rubric_version']}` · "
+            f"source document `{rows.iloc[0]['source_version']}`"
         )
-    else:
-        table = None
-        st.info("Upload a CSV to preview the rows and get a Run judges button.")
 
-    if table is not None:
-        missing = {"question", "answer"} - set(table.columns)
+# --- Add a record --------------------------------------------------------------
 
-        if missing:
-            st.error(f"CSV is missing required column(s): {', '.join(sorted(missing))}")
-        else:
-            if "context" not in table.columns:
-                table["context"] = ""
-            table = table.fillna("")
+EXAMPLES = {
+    "Good answer": "A specialist visit is a $40 copay and no referral is needed.",
+    "Wrong answer": "Specialist visits are free and your deductible is already met.",
+}
 
-            st.dataframe(table, height=200)
+with st.expander("Log a new question and answer"):
+    st.caption("Timestamped now, so it lands in the Last hour window.")
 
-            # Batch cost grows fast, so cap the rows and show the call count
-            # before anything is spent rather than after.
-            limit = st.number_input(
-                "Rows to score", 1, len(table), min(len(table), 5)
-            )
-            rows = table.head(int(limit))
+    preset = st.radio("Example", list(EXAMPLES), horizontal=True)
+    question = st.text_input(
+        "Question", "What is my copay for a specialist visit?", key=f"q-{preset}"
+    )
+    answer = st.text_area("Answer", EXAMPLES[preset], height=90, key=f"a-{preset}")
 
-            # Indexed by column name rather than itertuples, which silently
-            # renames any column that isn't a valid Python identifier.
-            calls = len(judges) * sum(
-                len(rubrics_for(has_context=bool(str(row["context"]).strip())))
-                for _, row in rows.iterrows()
-            )
-            st.caption(f"{len(rows)} rows x {len(judges)} judges = {calls} calls")
+    if st.button("Add to log", disabled=not question.strip() or not answer.strip()):
+        store.append_log(question.strip(), answer.strip())
+        st.rerun()
 
-            if st.button("Run judges", type="primary", disabled=not judges):
-                progress = st.progress(0.0, text="Scoring...")
-
-                for i, (_, row) in enumerate(rows.iterrows(), start=1):
-                    sample = Sample(
-                        str(row["question"]), str(row["answer"]), str(row["context"])
-                    )
-                    results = judge_sample(sample, judges)
-                    progress.progress(i / len(rows), text=f"Row {i} of {len(rows)}")
-
-                    mean = sum(r.score for r in results) / len(results)
-                    st.divider()
-                    st.write(f"**Row {i}** — mean {mean:.2f}")
-                    st.caption(f"Q: {row['question']}")
-                    st.caption(f"A: {row['answer']}")
-
-                    st.altair_chart(score_chart(results), use_container_width=True)
-
-                    flagged = [r for r in results if r.needs_human_review]
-                    for r in flagged:
-                        st.caption(f"⚠️ {r.dimension} — {r.review_reason}")
-
-                progress.empty()
+with st.sidebar:
+    st.divider()
+    with st.expander("Data files"):
+        st.caption(f"log: `{store.LOGS_PATH.name}` · scores: `{store.RESULTS_PATH.name}`")
+        # Reseeding rewrites the timestamps, which changes every record_id, so the
+        # saved scores no longer match anything and are cleared with it.
+        if st.button("Reload sample data"):
+            write_seed()
+            store.RESULTS_PATH.unlink(missing_ok=True)
+            st.rerun()

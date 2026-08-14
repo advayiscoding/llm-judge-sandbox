@@ -9,7 +9,7 @@ class Sample:
 
     question: str
     answer: str
-    context: str = ""              # retrieved chunks; "" means nothing was retrieved
+    context: str = ""              # the current source document; "" means there isn't one
 
 
 @dataclass
@@ -21,6 +21,7 @@ class Verdict:
     reason: str
     judge_model_id: str
     rubric_version: str            # hash of the exact rubric text used — see rubrics.py
+    source_version: str = ""       # hash of the source document used — see source.py
     abstained: bool = False        # True when the judge was not allowed to score
 
 

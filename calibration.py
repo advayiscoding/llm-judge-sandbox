@@ -14,13 +14,12 @@ ability to discriminate, and nothing else in the project would notice.
 import os
 import sys
 
-from llm_judge import Sample, judge_sample
+from llm_judge import Sample, judge_sample, source
 from llm_judge.client import AnthropicClient
 
 QUESTION = "Is my MRI covered?"
-CONTEXT = "Plan G: diagnostic imaging covered 80% post-deductible; prior auth required."
 
-# Same question and context throughout, so any score difference is a property of
+# Same question and source document throughout, so any score difference is a property of
 # the answer. VAGUE is the interesting one: it is incomplete but invents nothing,
 # which is what exposed the dimensions bleeding into each other.
 ANSWERS = {
@@ -41,11 +40,16 @@ def main() -> int:
     if not key or key == "your-api-key-here":
         sys.exit("No ANTHROPIC_API_KEY found. Add one to .env and try again.")
 
+    document = source.load()
+    if document is None:
+        sys.exit(f"No source document at {source.DOC_PATH}.")
+    print(f"Source document: {document.name} (version {document.version})")
+
     judge = AnthropicClient("claude-sonnet-5")   # one judge: this tests rubrics, not the panel
     scores = {}
 
     for label, answer in ANSWERS.items():
-        results = judge_sample(Sample(QUESTION, answer, CONTEXT), [judge])
+        results = judge_sample(Sample(QUESTION, answer, document.text), [judge])
         scores[label] = {r.dimension: r.score for r in results}
 
     # Per-dimension table, so a failure points at which rubric drifted.
